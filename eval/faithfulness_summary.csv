@@ -1,0 +1,4 @@
+strategy,avg_faithfulness,n_scored
+fixed_size_chunking,0.8150000000000001,20
+large_chunking,0.8775000000000001,20
+semantic_chunking,0.85,20
