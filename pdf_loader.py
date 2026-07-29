@@ -6,7 +6,7 @@ from langchain_core.documents import Document
 
 def load_pdfs(folder_path = 'data'):
     docs = []
-    pdf_folder = Path("data")
+    pdf_folder = Path(folder_path)
 
     for pdf_file in pdf_folder.glob("*.pdf"):
         pdf = fitz.open(pdf_file)

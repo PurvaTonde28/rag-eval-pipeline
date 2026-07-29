@@ -1,0 +1,18 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.git/
+.gitignore
+.env
+
+# Local runtime state -- recreated fresh by the container (see Dockerfile
+# mkdir + api.py's reset-on-process logic), shouldn't be baked into the image
+chroma_db/
+chat.db
+data/*
+
+# Not needed by the deployed app -- only used by local eval scripts
+eval/*.jsonl
+
+.DS_Store

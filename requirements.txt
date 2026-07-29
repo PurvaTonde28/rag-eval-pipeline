@@ -13,3 +13,6 @@ fastembed
 groq
 
 streamlit
+fastapi
+uvicorn
+requests

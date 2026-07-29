@@ -163,7 +163,8 @@ if __name__ == "__main__":
                 "question_id": item["question_id"],
                 "question": item["question"],
                 "generated_answer": answer,
-                "faithfulness_score": score,
+                "faithfulness_score": judge_result.get("score"),
+                "unsupported_claims": judge_result.get("unsupported_claims", []),
                 "reasoning": judge_result.get("reasoning", ""),
             }
             append_result(result)

@@ -20,12 +20,9 @@ docs = load_pdfs()
 docs = clean_documents(docs)
 print(f"Loaded {len(docs)} pages") 
 
-print(docs[1].page_content)
-print(docs[1].metadata)
+# print(docs[1].page_content)
+# print(docs[1].metadata)
 
-from chunkers.fixed_size_chunking import fixed_chunking
-from chunkers.large_chunking import large_chunks
-from chunkers.semantic_chunking import semantic_chunking
 
 print("Starting chunking...")  
 fixed = fixed_chunking(docs)
@@ -41,8 +38,6 @@ strategies = {
     "semantic_chunking": semantic,
 }
 
-from embedding import create_embeddings
-from vectordb.chroma_db import store_chunks
 
 for name, chunks in strategies.items():
     print(f"Embedding {name}...") 
@@ -52,3 +47,4 @@ for name, chunks in strategies.items():
     print(f"{name}: {len(chunks)} chunks stored")
 
 print("Pipeline completed successfully!")
+print(f"Loaded {len(docs)} pages")

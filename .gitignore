@@ -14,6 +14,9 @@ venv/
 # Chroma Database
 chroma_db/
 
+# Chat/document history (SQLite)
+chat.db
+
 # VS Code
 .vscode/
 
