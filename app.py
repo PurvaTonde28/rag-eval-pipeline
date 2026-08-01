@@ -68,6 +68,7 @@ with st.sidebar:
         "Chunking strategy to query",
         options=list(STRATEGIES.keys()),
         format_func=lambda k: STRATEGIES[k],
+        help="Switching strategies for the first time in a session takes a few extra seconds to build.",
     )
     k = st.slider("Chunks to retrieve (k)", min_value=1, max_value=10, value=3)
 
