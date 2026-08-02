@@ -5,7 +5,7 @@ from langchain_community.embeddings import FastEmbedEmbeddings
 # one consistent embedding space. No API key, no rate limit, no network call.
 embedder = FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5")
 
-def create_embeddings(chunks, batch_size=256):
+def create_embeddings(chunks, batch_size=32):
     texts = [doc.page_content for doc in chunks]
 
     all_embeddings = []

@@ -1,16 +1,15 @@
 from langchain_experimental.text_splitter import SemanticChunker
-from langchain_community.embeddings import FastEmbedEmbeddings
+from embedding import embedder
 
 def semantic_chunking(docs):
     """
     Semantic chunking strategy using embedding similarity.
-    Uses a local model (fastembed) because SemanticChunker embeds every
-    sentence individually — that's hundreds of calls per PDF, which blows
-    past Gemini's free-tier rate limit fast. Local = no rate limit, no cost.
+    Reuses the ONE shared embedder from embedding.py -- previously this
+    created a brand new FastEmbedEmbeddings instance on every call, meaning
+    a second full copy of the model got loaded into memory every time this
+    strategy was built.
     """
-    embeddings = FastEmbedEmbeddings(model_name="BAAI/bge-small-en-v1.5")
-
-    splitter = SemanticChunker(embeddings=embeddings)
+    splitter = SemanticChunker(embeddings=embedder)
 
     chunks = []
     for doc in docs:
