@@ -1,9 +1,11 @@
 #!/bin/bash
 set -e
 
-# FastAPI backend -- internal only, not exposed outside the container.
-# app.py already defaults RAG_API_URL to http://localhost:8000, which is
-# correct here since both processes share one container's network namespace.
+# FastAPI backend -- loopback-only (127.0.0.1), NOT 0.0.0.0. If this bound
+# to 0.0.0.0, Render's port auto-detection can pick it up as a second
+# "open port" alongside Streamlit's and route/health-check to it instead --
+# that's what caused the blank page + stray 0.0.0.0:8000 link.
+# app.py still reaches it fine via localhost:8000, same container.
 uvicorn api:app --host 127.0.0.1 --port 8000 &
 
 # Give the backend a moment to bind before Streamlit's first request hits it
@@ -15,4 +17,5 @@ streamlit run app.py \
   --server.port="${PORT:-8501}" \
   --server.address=0.0.0.0 \
   --server.headless=true \
+  --server.fileWatcherType=none \
   --browser.gatherUsageStats=false

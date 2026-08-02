@@ -1,5 +1,6 @@
 import os
 import shutil
+from collections import deque
 
 from dotenv import load_dotenv
 load_dotenv()
@@ -31,6 +32,13 @@ STRATEGIES = {
 DEFAULT_STRATEGY = os.getenv("DEFAULT_STRATEGY", "fixed_size_chunking")
 MEMORY_TURNS = 3
 
+# Session isolation means every visitor gets their own Chroma collections,
+# which are otherwise never cleaned up -- on a memory-constrained free
+# instance, that grows unbounded (this is what caused the OOM kill). Cap
+# how many sessions' data can exist at once; oldest gets evicted first.
+MAX_ACTIVE_SESSIONS = int(os.getenv("MAX_ACTIVE_SESSIONS", "5"))
+_active_sessions = deque()  # FIFO, in-memory -- fine to reset on restart
+
 
 def _collection_name(session_id, strategy):
     """Every Chroma collection is namespaced by session so two visitors'
@@ -40,6 +48,28 @@ def _collection_name(session_id, strategy):
 
 def _session_data_dir(session_id):
     return os.path.join("data", session_id)
+
+
+def _evict_session(session_id):
+    for strategy in STRATEGIES:
+        reset_collection(_collection_name(session_id, strategy))
+    session_dir = _session_data_dir(session_id)
+    if os.path.isdir(session_dir):
+        shutil.rmtree(session_dir, ignore_errors=True)
+    db.clear_messages(session_id)
+
+
+def _touch_session(session_id):
+    """Mark this session as active; evict the oldest one if we're now
+    over the cap. Call this whenever a session is about to hold new data
+    (i.e. on upload) -- not on every query, so an existing conversation
+    doesn't count against its own slot repeatedly."""
+    if session_id in _active_sessions:
+        _active_sessions.remove(session_id)
+    _active_sessions.append(session_id)
+    while len(_active_sessions) > MAX_ACTIVE_SESSIONS:
+        oldest = _active_sessions.popleft()
+        _evict_session(oldest)
 
 
 class QueryRequest(BaseModel):
@@ -93,6 +123,8 @@ def health():
 def process_documents(session_id: str = Form(...), files: list[UploadFile] = File(...)):
     if not files:
         raise HTTPException(400, "Upload at least one PDF.")
+
+    _touch_session(session_id)
 
     session_dir = _session_data_dir(session_id)
     os.makedirs(session_dir, exist_ok=True)
