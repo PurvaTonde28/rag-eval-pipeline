@@ -8,9 +8,6 @@ DB_PATH = "chat.db"
 
 @contextmanager
 def get_connection():
-    """One short-lived connection per call -- simplest safe pattern for
-    SQLite under FastAPI's threaded request handling, avoids sharing a
-    single connection across threads."""
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
@@ -25,21 +22,25 @@ def init_db():
         conn.execute("""
             CREATE TABLE IF NOT EXISTS documents (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
                 filename TEXT NOT NULL,
-                chunk_counts TEXT NOT NULL,   -- JSON: {"fixed_size_chunking": 42, ...}
+                chunk_counts TEXT NOT NULL,
                 processed_at TEXT NOT NULL
             )
         """)
         conn.execute("""
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                role TEXT NOT NULL,           -- 'user' or 'assistant'
+                session_id TEXT NOT NULL,
+                role TEXT NOT NULL,
                 content TEXT NOT NULL,
-                sources TEXT,                 -- JSON list, NULL for user messages
+                sources TEXT,
                 collection_name TEXT,
                 created_at TEXT NOT NULL
             )
         """)
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id)")
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_documents_session ON documents(session_id)")
 
 
 def _now():
@@ -48,19 +49,19 @@ def _now():
 
 # --- documents ---
 
-def save_document(filename, chunk_counts: dict):
+def save_document(session_id, filename, chunk_counts: dict):
     with get_connection() as conn:
         conn.execute(
-            "INSERT INTO documents (filename, chunk_counts, processed_at) VALUES (?, ?, ?)",
-            (filename, json.dumps(chunk_counts), _now()),
+            "INSERT INTO documents (session_id, filename, chunk_counts, processed_at) VALUES (?, ?, ?, ?)",
+            (session_id, filename, json.dumps(chunk_counts), _now()),
         )
 
 
-def get_documents(limit=20):
+def get_documents(session_id, limit=20):
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT filename, chunk_counts, processed_at FROM documents "
-            "ORDER BY id DESC LIMIT ?", (limit,)
+            "WHERE session_id = ? ORDER BY id DESC LIMIT ?", (session_id, limit)
         ).fetchall()
         return [
             {
@@ -74,20 +75,20 @@ def get_documents(limit=20):
 
 # --- messages ---
 
-def save_message(role, content, sources=None, collection_name=None):
+def save_message(session_id, role, content, sources=None, collection_name=None):
     with get_connection() as conn:
         conn.execute(
-            "INSERT INTO messages (role, content, sources, collection_name, created_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (role, content, json.dumps(sources) if sources else None, collection_name, _now()),
+            "INSERT INTO messages (session_id, role, content, sources, collection_name, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (session_id, role, content, json.dumps(sources) if sources else None, collection_name, _now()),
         )
 
 
-def get_messages(limit=50):
+def get_messages(session_id, limit=50):
     with get_connection() as conn:
         rows = conn.execute(
             "SELECT role, content, sources, collection_name, created_at FROM messages "
-            "ORDER BY id ASC LIMIT ?", (limit,)
+            "WHERE session_id = ? ORDER BY id ASC LIMIT ?", (session_id, limit)
         ).fetchall()
         return [
             {
@@ -101,18 +102,15 @@ def get_messages(limit=50):
         ]
 
 
-def get_recent_messages(limit=6):
-    """Most recent `limit` messages, oldest-first -- for feeding
-    conversational context into the generator. Deliberately separate from
-    get_messages(), which returns the first N rows overall (wrong end for
-    this purpose) and is used for repopulating the UI on refresh instead."""
+def get_recent_messages(session_id, limit=6):
     with get_connection() as conn:
         rows = conn.execute(
-            "SELECT role, content FROM messages ORDER BY id DESC LIMIT ?", (limit,)
+            "SELECT role, content FROM messages WHERE session_id = ? "
+            "ORDER BY id DESC LIMIT ?", (session_id, limit)
         ).fetchall()
         return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
 
 
-def clear_messages():
+def clear_messages(session_id):
     with get_connection() as conn:
-        conn.execute("DELETE FROM messages")
+        conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))

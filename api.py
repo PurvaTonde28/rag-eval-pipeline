@@ -4,7 +4,7 @@ import shutil
 from dotenv import load_dotenv
 load_dotenv()
 
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from pydantic import BaseModel
 
 from pdf_loader import load_pdfs
@@ -28,14 +28,22 @@ STRATEGIES = {
     "semantic_chunking": semantic_chunking,
 }
 
-# Which strategy gets built immediately on upload -- kept cheap so the
-# first chat is fast. The other two are built lazily, on first use (see
-# _ensure_built below), so peak memory is bounded to ~1 strategy at a time
-# instead of building all 3 eagerly.
 DEFAULT_STRATEGY = os.getenv("DEFAULT_STRATEGY", "fixed_size_chunking")
+MEMORY_TURNS = 3
+
+
+def _collection_name(session_id, strategy):
+    """Every Chroma collection is namespaced by session so two visitors'
+    documents can never end up in the same vector store."""
+    return f"{session_id}__{strategy}"
+
+
+def _session_data_dir(session_id):
+    return os.path.join("data", session_id)
 
 
 class QueryRequest(BaseModel):
+    session_id: str
     question: str
     collection_name: str = DEFAULT_STRATEGY
     k: int = 3
@@ -51,28 +59,26 @@ class ProcessResponse(BaseModel):
     chunk_counts: dict[str, int]
 
 
-def _clear_data_folder():
-    """Remove any PDFs left over from a previous upload. Without this,
-    load_pdfs() (which globs data/*.pdf) could pull an old document's pages
-    into a strategy that gets lazily built later, silently mixing content
-    from two different uploads."""
-    if os.path.isdir("data"):
-        for name in os.listdir("data"):
-            path = os.path.join("data", name)
+def _clear_session_data_folder(session_id):
+    session_dir = _session_data_dir(session_id)
+    if os.path.isdir(session_dir):
+        for name in os.listdir(session_dir):
+            path = os.path.join(session_dir, name)
             if os.path.isfile(path):
                 os.remove(path)
 
 
-def _build_strategy(collection_name, docs):
-    chunk_fn = STRATEGIES[collection_name]
+def _build_strategy(session_id, strategy, docs):
+    chunk_fn = STRATEGIES[strategy]
     chunks = chunk_fn(docs)
     embeddings = create_embeddings(chunks)
+    collection_name = _collection_name(session_id, strategy)
     store_chunks(collection_name, chunks, embeddings, reset=True)
     return len(chunks)
 
 
-def _load_current_docs():
-    docs = clean_documents(load_pdfs())
+def _load_session_docs(session_id):
+    docs = clean_documents(load_pdfs(_session_data_dir(session_id)))
     if not docs:
         raise HTTPException(400, "No documents indexed yet.")
     return docs
@@ -84,41 +90,37 @@ def health():
 
 
 @app.post("/documents", response_model=ProcessResponse)
-def process_documents(files: list[UploadFile] = File(...)):
+def process_documents(session_id: str = Form(...), files: list[UploadFile] = File(...)):
     if not files:
         raise HTTPException(400, "Upload at least one PDF.")
 
-    os.makedirs("data", exist_ok=True)
-    _clear_data_folder()
+    session_dir = _session_data_dir(session_id)
+    os.makedirs(session_dir, exist_ok=True)
+    _clear_session_data_folder(session_id)
+
     for f in files:
         if not f.filename.lower().endswith(".pdf"):
             raise HTTPException(400, f"{f.filename} is not a PDF.")
-        dest = os.path.join("data", f.filename)
+        dest = os.path.join(session_dir, f.filename)
         with open(dest, "wb") as out:
             shutil.copyfileobj(f.file, out)
 
-    docs = _load_current_docs()
+    docs = _load_session_docs(session_id)
 
-    # Reset every collection now -- a strategy not (re)built below is
-    # simply EMPTY, never stale data from a previous upload. Cheap: this
-    # just drops Chroma metadata, no embedding compute involved.
-    for name in STRATEGIES:
-        reset_collection(name)
+    # Reset every strategy collection for THIS session only -- other
+    # visitors' collections (different session_id prefix) are untouched.
+    for strategy in STRATEGIES:
+        reset_collection(_collection_name(session_id, strategy))
 
-    chunk_count = _build_strategy(DEFAULT_STRATEGY, docs)
+    chunk_count = _build_strategy(session_id, DEFAULT_STRATEGY, docs)
     chunk_counts = {DEFAULT_STRATEGY: chunk_count}
 
     for f in files:
-        db.save_document(f.filename, chunk_counts)
+        db.save_document(session_id, f.filename, chunk_counts)
 
-    # Reprocessing = fresh start for chat memory too, same reasoning as
-    # the collection reset above.
-    db.clear_messages()
+    db.clear_messages(session_id)
 
     return ProcessResponse(indexed=True, chunk_counts=chunk_counts)
-
-
-MEMORY_TURNS = 3  # last N user+assistant exchanges fed back as context
 
 
 @app.post("/query", response_model=QueryResponse)
@@ -126,41 +128,38 @@ def query(req: QueryRequest):
     if req.collection_name not in STRATEGIES:
         raise HTTPException(400, f"Unknown collection_name: {req.collection_name}")
 
-    if not has_data(req.collection_name):
-        # First time this strategy has been selected for the current
-        # document set -- build it now. One-time cost per strategy per
-        # session, not per query.
-        docs = _load_current_docs()
-        _build_strategy(req.collection_name, docs)
+    scoped_collection = _collection_name(req.session_id, req.collection_name)
 
-    # Fetch BEFORE saving this turn -- otherwise the current question would
-    # appear inside its own history.
-    history = db.get_recent_messages(limit=MEMORY_TURNS * 2)
+    if not has_data(scoped_collection):
+        docs = _load_session_docs(req.session_id)
+        _build_strategy(req.session_id, req.collection_name, docs)
+
+    history = db.get_recent_messages(req.session_id, limit=MEMORY_TURNS * 2)
 
     try:
-        answer, chunks = generate_answer(req.question, req.collection_name, req.k, history=history)
+        answer, chunks = generate_answer(req.question, scoped_collection, req.k, history=history)
     except Exception as e:
         raise HTTPException(500, str(e))
 
-    results = search(req.question, req.collection_name, req.k)
+    results = search(req.question, scoped_collection, req.k)
     metadatas = results["metadatas"][0]
     sources = [
         {"page": m.get("page", "?"), "chunk_strategy": m.get("chunk_strategy", "?"), "text": c[:300]}
         for c, m in zip(chunks, metadatas)
     ]
 
-    db.save_message("user", req.question, collection_name=req.collection_name)
-    db.save_message("assistant", answer, sources=sources, collection_name=req.collection_name)
+    db.save_message(req.session_id, "user", req.question, collection_name=req.collection_name)
+    db.save_message(req.session_id, "assistant", answer, sources=sources, collection_name=req.collection_name)
 
     return QueryResponse(answer=answer, sources=sources)
 
 
 @app.get("/history")
-def history(limit: int = 50):
-    return {"messages": db.get_messages(limit), "documents": db.get_documents()}
+def history(session_id: str, limit: int = 50):
+    return {"messages": db.get_messages(session_id, limit), "documents": db.get_documents(session_id)}
 
 
 @app.delete("/history")
-def clear_history():
-    db.clear_messages()
+def clear_history(session_id: str):
+    db.clear_messages(session_id)
     return {"cleared": True}
